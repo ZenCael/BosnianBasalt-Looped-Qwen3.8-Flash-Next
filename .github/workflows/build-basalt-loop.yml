@@ -1,0 +1,61 @@
+name: build-basalt-loop
+# Builds the looped-basalt fork (basalt 0.6.0 + loop adapter support) on a stock GitHub runner.
+# No GPU is needed to compile: CUDA 13 toolkit comes from the devel image, target arch is sm_120.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container:
+      image: nvidia/cuda:13.0.0-devel-ubuntu24.04
+      options: --user root
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: deps
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git ca-certificates file
+          cmake --version | head -1
+          nvcc --version | tail -2
+          nproc
+
+      - name: configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBASALT_MODELS=qwen4exp \
+            -DCMAKE_CUDA_ARCHITECTURES=120 2>&1 | tail -40
+
+      - name: build
+        run: |
+          cmake --build build -j 4 2>&1 | tail -200
+
+      - name: smoke
+        run: |
+          ./build/basalt --help | head -5
+          ./build/basalt --help | grep -E 'loop-adapter|loop-passes|loop-cd' || { echo "NO LOOP FLAGS"; exit 1; }
+
+      - name: package
+        if: always()
+        run: |
+          mkdir -p out
+          cp -v build/basalt out/ 2>/dev/null || true
+          cp -v build/lib*.so* out/ 2>/dev/null || true
+          ./build/basalt --help > out/help.txt 2>&1 || true
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: basalt-loop-linux-x86_64
+          path: out/
+          if-no-files-found: warn
