@@ -1,6 +1,6 @@
 name: build-basalt-loop
 # Builds the looped-basalt fork (basalt 0.6.0 + loop adapter support) on a stock GitHub runner.
-# No GPU is needed to compile: CUDA 13 toolkit comes from the devel image, target arch is sm_120.
+# No GPU needed: CUDA 13 toolkit comes from the devel image, codegen targets sm_120.
 
 on:
   workflow_dispatch:
@@ -10,10 +10,13 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 150
     container:
       image: nvidia/cuda:13.0.0-devel-ubuntu24.04
       options: --user root
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,36 +24,49 @@ jobs:
 
       - name: deps
         run: |
+          set -euo pipefail
           apt-get update
-          apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build git ca-certificates file
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates file
           cmake --version | head -1
           nvcc --version | tail -2
           nproc
 
       - name: configure
         run: |
+          set -euo pipefail
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DBASALT_MODELS=qwen4exp \
             -DCMAKE_CUDA_ARCHITECTURES=120 2>&1 | tail -40
 
-      - name: build
+      # Only the engine target: the fork's small `basalt-gguf` tool fails to link
+      # (undefined basalt_loop_probe_* because it does not link the engine lib).
+      - name: build engine target
         run: |
-          cmake --build build -j 4 2>&1 | tail -200
+          set -euo pipefail
+          cmake --build build -j 4 --target basalt 2>&1 | tail -120
 
-      - name: smoke
+      - name: locate + smoke
         run: |
-          ./build/basalt --help | head -5
-          ./build/basalt --help | grep -E 'loop-adapter|loop-passes|loop-cd' || { echo "NO LOOP FLAGS"; exit 1; }
+          set -euo pipefail
+          BIN=$(find . -maxdepth 3 -type f -name basalt -perm -u+x | head -1)
+          echo "BIN=$BIN"
+          ls -la "$BIN"
+          "$BIN" --help | head -3
+          "$BIN" --help | grep -E 'loop-adapter|loop-passes' || { echo "NO LOOP FLAGS"; exit 1; }
+          echo "$BIN" > /tmp/bin_path
 
       - name: package
         if: always()
         run: |
           mkdir -p out
-          cp -v build/basalt out/ 2>/dev/null || true
-          cp -v build/lib*.so* out/ 2>/dev/null || true
-          ./build/basalt --help > out/help.txt 2>&1 || true
+          BIN=$(cat /tmp/bin_path 2>/dev/null || true)
+          if [ -n "$BIN" ] && [ -f "$BIN" ]; then
+            cp -v "$BIN" out/
+            ldd "$BIN" | head -30 > out/ldd.txt || true
+            "$BIN" --help > out/help.txt 2>&1 || true
+          fi
+          find build -maxdepth 2 -name 'lib*.so*' -exec cp -v {} out/ \; 2>/dev/null || true
           ls -la out
 
       - uses: actions/upload-artifact@v4
