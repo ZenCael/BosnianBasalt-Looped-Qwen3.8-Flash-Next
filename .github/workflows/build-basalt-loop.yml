@@ -31,27 +31,15 @@ jobs:
           nvcc --version | tail -2
           nproc
 
-      # The fork's probe helpers are defined at global scope in verify/record.cpp but declared
-      # inside basalt::core and ...::serve at their call sites, so linking fails with
-      # "undefined reference to basalt::core::basalt_loop_probe_*". Add thin namespace shims.
+      # The fork defines the probe helpers at global scope in verify/record.cpp, but call sites
+      # declare them inside basalt::core / ...::serve -> undefined references at link time.
+      # Append thin namespace shims (single-line printf to stay YAML-safe).
       - name: patch probe namespace shims
         run: |
           set -euo pipefail
           F=src/models/qwen4exp/decode/verify/record.cpp
-          cat >> "$F" <<'EOF'
-
-// --- compatibility shims: call sites declare these inside their own namespaces ---
-namespace basalt::core {
-float* basalt_loop_probe_buf_host() { return ::basalt_loop_probe_buf_host(); }
-void basalt_loop_probe_pub(int slot, const float* dev, int64_t floats, cudaStream_t cs) {
-    ::basalt_loop_probe_pub(slot, dev, floats, cs);
-}
-}
-namespace basalt::models::qwen4exp::serve {
-float* basalt_loop_probe_buf_host() { return ::basalt_loop_probe_buf_host(); }
-}
-EOF
-          tail -12 "$F"
+          printf '%s\n' '' '// --- compat shims: call sites declare these inside their own namespaces ---' 'namespace basalt::core {' 'float* basalt_loop_probe_buf_host() { return ::basalt_loop_probe_buf_host(); }' 'void basalt_loop_probe_pub(int slot, const float* dev, int64_t floats, cudaStream_t cs) { ::basalt_loop_probe_pub(slot, dev, floats, cs); }' '}' 'namespace basalt::models::qwen4exp::serve {' 'float* basalt_loop_probe_buf_host() { return ::basalt_loop_probe_buf_host(); }' '}' >> "$F"
+          tail -8 "$F"
 
       - name: configure
         run: |
@@ -61,12 +49,10 @@ EOF
             -DBASALT_MODELS=qwen4exp \
             -DCMAKE_CUDA_ARCHITECTURES=120 2>&1 | tail -40
 
-      # Only the engine target: the fork's small `basalt-gguf` tool fails to link
-      # (undefined basalt_loop_probe_* because it does not link the engine lib).
       - name: build engine target
         run: |
-          set -euo pipefail
-          cmake --build build -j 4 --target basalt 2>&1 | tail -120
+          set -o pipefail
+          cmake --build build -j 4 --target basalt 2>&1 | tail -150
 
       - name: locate + smoke
         run: |
@@ -85,7 +71,7 @@ EOF
           BIN=$(cat /tmp/bin_path 2>/dev/null || true)
           if [ -n "$BIN" ] && [ -f "$BIN" ]; then
             cp -v "$BIN" out/
-            ldd "$BIN" | head -30 > out/ldd.txt || true
+            ldd "$BIN" > out/ldd.txt 2>&1 || true
             "$BIN" --help > out/help.txt 2>&1 || true
           fi
           find build -maxdepth 2 -name 'lib*.so*' -exec cp -v {} out/ \; 2>/dev/null || true
