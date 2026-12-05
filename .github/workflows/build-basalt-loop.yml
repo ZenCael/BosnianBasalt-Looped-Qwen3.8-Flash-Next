@@ -31,6 +31,28 @@ jobs:
           nvcc --version | tail -2
           nproc
 
+      # The fork's probe helpers are defined at global scope in verify/record.cpp but declared
+      # inside basalt::core and ...::serve at their call sites, so linking fails with
+      # "undefined reference to basalt::core::basalt_loop_probe_*". Add thin namespace shims.
+      - name: patch probe namespace shims
+        run: |
+          set -euo pipefail
+          F=src/models/qwen4exp/decode/verify/record.cpp
+          cat >> "$F" <<'EOF'
+
+// --- compatibility shims: call sites declare these inside their own namespaces ---
+namespace basalt::core {
+float* basalt_loop_probe_buf_host() { return ::basalt_loop_probe_buf_host(); }
+void basalt_loop_probe_pub(int slot, const float* dev, int64_t floats, cudaStream_t cs) {
+    ::basalt_loop_probe_pub(slot, dev, floats, cs);
+}
+}
+namespace basalt::models::qwen4exp::serve {
+float* basalt_loop_probe_buf_host() { return ::basalt_loop_probe_buf_host(); }
+}
+EOF
+          tail -12 "$F"
+
       - name: configure
         run: |
           set -euo pipefail
