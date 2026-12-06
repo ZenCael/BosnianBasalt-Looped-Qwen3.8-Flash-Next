@@ -58,21 +58,31 @@ jobs:
         run: |
           set -euo pipefail
           BIN=$(find . -maxdepth 3 -type f -name basalt -perm -u+x | head -1)
-          echo "BIN=$BIN"
-          ls -la "$BIN"
-          "$BIN" --help | head -3
-          "$BIN" --help | grep -E 'loop-adapter|loop-passes' || { echo "NO LOOP FLAGS"; exit 1; }
+          echo "BIN=$BIN"; ls -la "$BIN"
           echo "$BIN" > /tmp/bin_path
+          # the fork never updated the usage text, so --help does NOT list the loop flags;
+          # check the literal is compiled in and that the parser accepts the flag.
+          grep -a -q -- '--loop-adapter' "$BIN" || { echo "NO LOOP FLAG LITERAL"; exit 1; }
+          set +e
+          OUT=$("$BIN" --loop-adapter /nonexistent.safetensors --tokens 1 --max-new 1 2>&1)
+          RC=$?
+          set -e
+          echo "$OUT" | head -5
+          if echo "$OUT" | grep -qi 'unknown argument'; then echo "PARSER REJECTED FLAG"; exit 1; fi
+          echo "flag accepted (rc=$RC)"
 
       - name: package
         if: always()
         run: |
           mkdir -p out
           BIN=$(cat /tmp/bin_path 2>/dev/null || true)
+          [ -n "$BIN" ] && [ -f "$BIN" ] || BIN=$(find . -maxdepth 3 -type f -name basalt -perm -u+x | head -1)
+          echo "packaging $BIN"
           if [ -n "$BIN" ] && [ -f "$BIN" ]; then
             cp -v "$BIN" out/
             ldd "$BIN" > out/ldd.txt 2>&1 || true
             "$BIN" --help > out/help.txt 2>&1 || true
+            "$BIN" --version > out/version.txt 2>&1 || true
           fi
           find build -maxdepth 2 -name 'lib*.so*' -exec cp -v {} out/ \; 2>/dev/null || true
           ls -la out
